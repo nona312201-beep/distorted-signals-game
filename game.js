@@ -252,11 +252,13 @@ state.activeStep ||= "warning";
 state.settings.audioEnabled = false;
 let modalOpen = false;
 let settingsMenuOpen = false;
+let shareFallback = null;
+let shareInProgress = false;
 let toastTimer = null;
 let feedbackTimer = null;
 let lastLogbookCount = -1;
 const app = document.getElementById("app");
-const audioEngine = { context: null, master: null, tracks: [], activeTrack: null, segment: null, monitor: null, fade: null, switching: false, switchToken: 0, onceNext: null };
+const audioEngine = { context: null, master: null, tracks: [], activeTrack: null, segment: null, monitor: null, fade: null, switching: false, switchToken: 0, onceNext: null, endingTransitionPending: false };
 
 function clamp(value, min = 0, max = 100) { return Math.max(min, Math.min(max, value)); }
 function esc(value) { return String(value).replace(/[&<>"]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m])); }
@@ -315,6 +317,7 @@ function stopAudio() {
   audioEngine.fade = null;
   audioEngine.switching = false;
   audioEngine.onceNext = null;
+  audioEngine.endingTransitionPending = false;
 }
 
 function musicVolume() { return 0.34 * state.settings.volume; }
@@ -329,6 +332,7 @@ function desiredMusicSegment(level = state.screen === "game" ? atmosphereLevel()
 
 function syncMusicForCurrentScreen(level) {
   if (!state.settings.audioEnabled || !audioEngine.tracks.length) return;
+  if (audioEngine.endingTransitionPending || (audioEngine.segment === "transition" && audioEngine.onceNext === "debrief")) return;
   playMusicSegment(desiredMusicSegment(level));
 }
 
@@ -354,6 +358,7 @@ function playMusicSegment(id, options = {}) {
       startMusicMonitor();
     }).catch(() => {
       audioEngine.switching = false;
+      audioEngine.endingTransitionPending = false;
       state.settings.audioEnabled = false;
       saveState();
       showToast("背景音樂無法播放，請重新開啟聲音");
@@ -395,14 +400,21 @@ function startMusicMonitor() {
     if (track.currentTime >= segment.end - 0.55) {
       const next = audioEngine.onceNext || audioEngine.segment;
       audioEngine.onceNext = null;
+      if (audioEngine.segment === "transition" && next === "debrief") audioEngine.endingTransitionPending = false;
       playMusicSegment(next, { force: true });
     }
   }, 100);
 }
 
-function playTransitionMusic() {
-  if (!state.settings.audioEnabled) return;
-  playMusicSegment("transition", { force: true, once: true, next: desiredMusicSegment() });
+function playEndingTransitionMusic(attempt = 0) {
+  if (!state.settings.audioEnabled || !audioEngine.tracks.length) { audioEngine.endingTransitionPending = false; return; }
+  audioEngine.endingTransitionPending = true;
+  if (audioEngine.switching) {
+    if (attempt >= 40) { audioEngine.endingTransitionPending = false; syncMusicForCurrentScreen(); return; }
+    window.setTimeout(() => playEndingTransitionMusic(attempt + 1), 75);
+    return;
+  }
+  playMusicSegment("transition", { force: true, once: true, next: "debrief" });
 }
 
 function updateAudioVolume() {
@@ -973,7 +985,6 @@ function confirmDecision() {
   state.roundIndex += 1;
   resetRoundState();
   saveState();
-  playTransitionMusic();
   renderGame();
   triggerFeedback("決策已執行・系統狀態已更新", "decision");
   window.scrollTo({ top: 0, behavior: state.settings.reducedMotion ? "auto" : "smooth" });
@@ -1049,7 +1060,10 @@ function finishGame() {
   state.ending = resolveEnding();
   state.completedAt = new Date().toISOString();
   state.screen = "result";
-  saveState(); renderResult(); window.scrollTo({ top: 0, behavior: "auto" });
+  saveState();
+  playEndingTransitionMusic();
+  renderResult();
+  window.scrollTo({ top: 0, behavior: "auto" });
 }
 
 function renderResult() {
@@ -1065,6 +1079,10 @@ function renderResult() {
     </section>
     <section class="score-grid" aria-label="評分摘要">
       ${scoreCard("事故控制", scores.control, 30)}${scoreCard("情境認知", scores.awareness, 25)}${scoreCard("核安文化", scores.culture, 20)}${scoreCard("人因工具", scores.tools, 15)}${scoreCard("團隊溝通", scores.team, 10)}
+    </section>
+    <section class="pixel-panel panel-pad result-share-panel">
+      <div><div class="eyebrow">SHARE YOUR RESULT</div><h2>分享本次推演結果</h2><p class="muted">產生像素風結果圖，邀請其他玩家挑戰事故鏈。</p></div>
+      <div><div class="final-actions"><button class="pixel-button primary share-result-button" data-action="share-result" ${shareInProgress ? "disabled" : ""}>${shareInProgress ? "正在產生結果圖…" : "分享本次結果"}</button><button class="pixel-button" data-action="download-result-card" ${shareInProgress ? "disabled" : ""}>下載結果圖</button></div><p class="muted small share-privacy-note">只包含結局、分數與常用方法，不會上傳決策紀錄或個人資料。</p></div>
     </section>
     <div class="report-grid">
       <section class="pixel-panel panel-pad"><div class="section-title"><h2>事故鏈回放</h2></div><div class="chain">${renderChain(true)}</div></section>
@@ -1090,10 +1108,218 @@ function renderResult() {
     </section>
     <section class="pixel-panel panel-pad" style="margin-top:15px"><div class="section-title"><h2>關鍵決策時間軸</h2></div><div class="timeline">${state.records.map((rec) => `<div class="timeline-item"><strong>${esc(rec.time)}</strong><div><span class="muted">回合 ${rec.round}｜${esc(rec.title)}</span><br>${esc(rec.decision)}</div></div>`).join("")}</div></section>
     <section class="pixel-panel panel-pad" style="margin-top:15px"><div class="section-title"><h2>事故原型說明</h2></div><p>本關卡由歷史核能事故中的人機介面、錯誤推論與組織溝通問題啟發，但所有電廠、角色與設備呈現均為教育目的之虛構內容，並非真實操作程序或熱水力模擬器。</p><div class="final-actions"><button class="pixel-button primary" data-action="reset">重新挑戰</button><button class="pixel-button" data-action="home">返回首頁</button></div></section>
+    ${shareFallback ? renderShareFallback() : ""}
   </div>`;
 }
 
 function scoreCard(label, score, max) { return `<div class="score-card pixel-panel"><span>${label}</span><strong>${score} / ${max}</strong></div>`; }
+
+function publicGameUrl() {
+  const href = window.location?.href || "";
+  if (!/^https:\/\//i.test(href)) return "";
+  return href.split("#")[0].split("?")[0];
+}
+
+function resultShareDetails() {
+  const ending = ENDINGS[state.ending || resolveEnding()];
+  const scores = calculateScores();
+  const topTrait = Object.entries(state.traitUse).sort((a, b) => b[1] - a[1]).map(([id]) => TRAITS.find((x) => x.id === id)?.name).find(Boolean) || "質疑的態度";
+  const topTool = Object.entries(state.toolUse).sort((a, b) => b[1] - a[1]).map(([id]) => TOOLS.find((x) => x.id === id)?.name).find(Boolean) || "替代參數確認";
+  const url = publicGameUrl();
+  return { ending, scores, topTrait, topTool, url, text: buildShareText(ending, scores, url) };
+}
+
+function buildShareText(ending, scores, url = "") {
+  const invitation = "你能更早辨識失真的訊號、中斷事故鏈嗎？";
+  return `我在《失真的訊號》完成核安文化決策推演：結局 ${ending.grade}「${ending.title}」，總分 ${scores.total}／100。${invitation}${url ? `\n${url}` : ""}`;
+}
+
+function resultCardFileName(ending) { return `distorted-signals-result-${ending.grade}.png`; }
+
+function loadShareImage(source) {
+  return new Promise((resolve) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => resolve(null);
+    image.src = source;
+  });
+}
+
+function canvasBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    try {
+      canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("無法產生結果圖")), "image/png");
+    } catch (error) { reject(error); }
+  });
+}
+
+function drawCoverImage(context, image, width, height) {
+  const scale = Math.max(width / image.width, height / image.height);
+  const sourceWidth = width / scale;
+  const sourceHeight = height / scale;
+  context.drawImage(image, (image.width - sourceWidth) / 2, (image.height - sourceHeight) / 2, sourceWidth, sourceHeight, 0, 0, width, height);
+}
+
+function drawShareCard(details, backgroundImage = null) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1200;
+  canvas.height = 630;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("瀏覽器不支援結果圖產生功能");
+  context.imageSmoothingEnabled = false;
+  context.fillStyle = "#06111c";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  if (backgroundImage) {
+    drawCoverImage(context, backgroundImage, canvas.width, canvas.height);
+    const shade = context.createLinearGradient(0, 0, 900, 0);
+    shade.addColorStop(0, "rgba(3,11,18,.98)");
+    shade.addColorStop(.62, "rgba(4,14,23,.86)");
+    shade.addColorStop(1, "rgba(4,14,23,.54)");
+    context.fillStyle = shade;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  const accent = { A: "#83ead3", B: "#8fd6e2", C: "#f0af35", D: "#ff8a62", E: "#ff756a" }[details.ending.grade] || "#52d6df";
+  const font = '"Microsoft JhengHei", "Noto Sans TC", sans-serif';
+  context.strokeStyle = accent;
+  context.lineWidth = 6;
+  context.strokeRect(24, 24, 1152, 582);
+  context.fillStyle = "rgba(5,16,25,.88)";
+  context.fillRect(48, 48, 1104, 534);
+
+  context.fillStyle = "#89a4ad";
+  context.font = `700 22px ${font}`;
+  context.fillText("DISTORTED SIGNALS / 核安文化決策遊戲", 74, 89);
+  context.fillStyle = accent;
+  context.font = `900 166px ${font}`;
+  context.fillText(details.ending.grade, 70, 260);
+  context.fillStyle = "#d8edf0";
+  context.font = `800 38px ${font}`;
+  context.fillText(`結局 ${details.ending.grade}｜${details.ending.title}`, 270, 155, 820);
+  context.fillStyle = accent;
+  context.font = `900 62px ${font}`;
+  context.fillText(`${details.scores.total} / 100`, 270, 232);
+
+  const scoreRows = [
+    ["事故控制", details.scores.control, 30], ["情境認知", details.scores.awareness, 25],
+    ["核安文化", details.scores.culture, 20], ["人因工具", details.scores.tools, 15], ["團隊溝通", details.scores.team, 10],
+  ];
+  scoreRows.forEach(([label, value, maximum], index) => {
+    const x = 74 + index * 216;
+    const y = 330;
+    context.fillStyle = "#9ab2ba";
+    context.font = `700 19px ${font}`;
+    context.fillText(label, x, y);
+    context.fillStyle = "#132c3a";
+    context.fillRect(x, y + 17, 182, 16);
+    context.fillStyle = accent;
+    context.fillRect(x, y + 17, Math.round(182 * value / maximum), 16);
+    context.fillStyle = "#d8edf0";
+    context.font = `800 25px ${font}`;
+    context.fillText(`${value} / ${maximum}`, x, y + 72);
+  });
+
+  context.fillStyle = "rgba(12,35,48,.92)";
+  context.fillRect(74, 443, 1052, 78);
+  context.fillStyle = "#89a4ad";
+  context.font = `700 18px ${font}`;
+  context.fillText("常用核安文化特質", 94, 471);
+  context.fillText("常用人因防錯工具", 610, 471);
+  context.fillStyle = "#d8edf0";
+  context.font = `800 23px ${font}`;
+  context.fillText(details.topTrait.replace(/^特質\d+｜/, ""), 94, 504, 460);
+  context.fillText(details.topTool, 610, 504, 460);
+  context.fillStyle = accent;
+  context.font = `800 20px ${font}`;
+  context.fillText("你能更早辨識失真的訊號、中斷事故鏈嗎？", 74, 558);
+  if (details.url) {
+    context.textAlign = "right";
+    context.fillStyle = "#9ab2ba";
+    context.font = `600 16px ${font}`;
+    context.fillText(details.url.replace(/^https?:\/\//, ""), 1126, 558, 450);
+    context.textAlign = "left";
+  }
+  return canvas;
+}
+
+async function createResultCardBlob(details) {
+  const image = await loadShareImage(details.ending.image);
+  try { return await canvasBlob(drawShareCard(details, image)); }
+  catch (_) { return canvasBlob(drawShareCard(details)); }
+}
+
+function renderShareFallback() {
+  const hasUrl = Boolean(shareFallback.url);
+  return `<div class="modal-backdrop share-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="share-title">
+    <section class="modal pixel-panel share-modal">
+      <div class="eyebrow">RESULT SHARE CARD</div><h2 id="share-title">分享本次推演結果</h2>
+      <img class="share-card-preview" src="${shareFallback.imageUrl}" alt="本次遊戲結局分享圖預覽">
+      <p class="share-copy-preview">${esc(shareFallback.text)}</p>
+      ${hasUrl ? "" : '<p class="selection-note amber">目前是本機試玩，公開到 GitHub Pages 後，分享文字會自動附上遊戲網址。</p>'}
+      <div class="modal-actions share-modal-actions"><button class="pixel-button primary" data-action="download-share-card">下載結果圖</button><button class="pixel-button" data-action="copy-share-text">複製分享文字</button>${hasUrl ? '<button class="pixel-button" data-action="copy-share-link">複製遊戲網址</button>' : ""}<button class="pixel-button ghost" data-action="close-share">關閉</button></div>
+    </section>
+  </div>`;
+}
+
+function closeShareFallback() {
+  if (shareFallback?.imageUrl) URL.revokeObjectURL(shareFallback.imageUrl);
+  shareFallback = null;
+}
+
+function downloadBlob(blob, filename) {
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
+async function copyShareValue(value, successMessage) {
+  if (!navigator.clipboard?.writeText) throw new Error("此瀏覽器不支援複製功能");
+  await navigator.clipboard.writeText(value);
+  showToast(successMessage);
+}
+
+async function prepareResultShare(mode = "share") {
+  if (shareInProgress) return;
+  shareInProgress = true;
+  renderResult();
+  try {
+    const details = resultShareDetails();
+    const blob = await createResultCardBlob(details);
+    const filename = resultCardFileName(details.ending);
+    if (mode === "download") {
+      downloadBlob(blob, filename);
+      showToast("結果圖已下載");
+      return;
+    }
+    if (navigator.share) {
+      const shareData = { title: `失真的訊號｜結局 ${details.ending.grade}`, text: buildShareText(details.ending, details.scores) };
+      if (details.url) shareData.url = details.url;
+      if (typeof File === "function") {
+        const file = new File([blob], filename, { type: "image/png" });
+        try { if (navigator.canShare?.({ files: [file] })) shareData.files = [file]; } catch (_) {}
+      }
+      try {
+        await navigator.share(shareData);
+        showToast("分享面板已開啟");
+        return;
+      } catch (error) {
+        if (error?.name === "AbortError") return;
+      }
+    }
+    closeShareFallback();
+    shareFallback = { ...details, blob, filename, imageUrl: URL.createObjectURL(blob) };
+  } catch (error) {
+    showToast(error?.message || "目前無法產生結果圖");
+  } finally {
+    shareInProgress = false;
+    renderResult();
+  }
+}
 
 function showToast(message) {
   document.querySelector(".toast")?.remove();
@@ -1118,6 +1344,7 @@ function triggerFeedback(message, type = "select") {
 }
 
 function newGame() {
+  closeShareFallback();
   const reducedMotion = state.settings?.reducedMotion || false;
   const audioEnabled = state.settings?.audioEnabled || false;
   const volume = state.settings?.volume ?? 0.55;
@@ -1136,8 +1363,14 @@ app.addEventListener("click", (event) => {
   if (action === "new-game") newGame();
   else if (action === "resume") setScreen(state.ending ? "result" : "game");
   else if (action === "start-rounds") { state.screen = "game"; saveState(); renderGame(); }
-  else if (action === "home") { settingsMenuOpen = false; setScreen("home"); }
-  else if (action === "reset") { if (confirm("確定要清除目前進度並重新開始嗎？")) { settingsMenuOpen = false; newGame(); } }
+  else if (action === "home") { settingsMenuOpen = false; closeShareFallback(); setScreen("home"); }
+  else if (action === "reset") { if (confirm("確定要清除目前進度並重新開始嗎？")) { settingsMenuOpen = false; closeShareFallback(); newGame(); } }
+  else if (action === "share-result") prepareResultShare("share");
+  else if (action === "download-result-card") prepareResultShare("download");
+  else if (action === "download-share-card" && shareFallback) { downloadBlob(shareFallback.blob, shareFallback.filename); showToast("結果圖已下載"); }
+  else if (action === "copy-share-text" && shareFallback) copyShareValue(shareFallback.text, "分享文字已複製").catch((error) => showToast(error.message));
+  else if (action === "copy-share-link" && shareFallback?.url) copyShareValue(shareFallback.url, "遊戲網址已複製").catch((error) => showToast(error.message));
+  else if (action === "close-share") { closeShareFallback(); renderResult(); }
   else if (action === "toggle-motion") { state.settings.reducedMotion = !state.settings.reducedMotion; saveState(); render(); }
   else if (action === "toggle-audio") toggleAudio();
   else if (action === "toggle-settings") { settingsMenuOpen = !settingsMenuOpen; renderGame(); }
@@ -1168,7 +1401,8 @@ app.addEventListener("input", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && modalOpen) { modalOpen = false; renderGame(); }
+  if (event.key === "Escape" && shareFallback) { closeShareFallback(); renderResult(); }
+  else if (event.key === "Escape" && modalOpen) { modalOpen = false; renderGame(); }
   else if (event.key === "Escape" && settingsMenuOpen) { settingsMenuOpen = false; renderGame(); }
 });
 
@@ -1178,6 +1412,6 @@ document.addEventListener("visibilitychange", () => {
   else audioEngine.context.resume().catch(() => {});
 });
 
-window.__DISTORTED_SIGNALS__ = { ROUNDS, TRAITS, TOOLS, ENDINGS, AUDIO_SEGMENTS, initialState, calculateScores, resolveEnding, buildLogEntries, renderSceneMessages, shouldRevealReliefDevicePossibility, sceneArtwork, alarmVisualLevel, renderGame };
+window.__DISTORTED_SIGNALS__ = { ROUNDS, TRAITS, TOOLS, ENDINGS, AUDIO_SEGMENTS, initialState, calculateScores, resolveEnding, buildLogEntries, renderSceneMessages, shouldRevealReliefDevicePossibility, sceneArtwork, alarmVisualLevel, renderGame, renderResult, buildShareText, resultCardFileName };
 prepareAudioTracks();
 render();

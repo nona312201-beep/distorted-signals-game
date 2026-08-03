@@ -541,6 +541,15 @@ button { color: inherit; }
 .debrief-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
 .debrief-grid h3 { color: var(--cyan); font-size: 1rem; }
 .final-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+.result-share-panel { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: center; margin: 0 0 15px; border-color: var(--cyan-dim); background: linear-gradient(110deg, #102a36, #081720); }
+.result-share-panel h2, .result-share-panel p { margin: 0; }
+.result-share-panel .final-actions { justify-content: flex-end; margin-top: 0; }
+.share-result-button { border-color: var(--cyan); box-shadow: 4px 4px 0 #123e49; }
+.share-privacy-note { margin: 10px 0 0; }
+.share-modal { width: min(860px, 100%); }
+.share-card-preview { display: block; width: 100%; height: auto; margin-top: 14px; border: 3px solid var(--line); background: #06111c; box-shadow: 5px 5px 0 var(--shadow); }
+.share-copy-preview { white-space: pre-line; padding: 10px 12px; border-left: 3px solid var(--cyan); background: #081720; font-size: .82rem; }
+.share-modal-actions { flex-wrap: wrap; }
 
 .toast { position: fixed; right: 18px; bottom: 18px; z-index: 150; max-width: 360px; padding: 12px 16px; color: #061218; background: var(--cyan); box-shadow: 6px 6px 0 #102c37; animation: toast .25s steps(3,end); }
 @keyframes toast { from { transform: translateY(15px); opacity: 0; } }
@@ -571,6 +580,8 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   .score-grid { grid-template-columns: repeat(2, 1fr); }
   .scene { min-height: 200px; }
   .meter-row { grid-template-columns: 95px 1fr; }
+  .result-share-panel { grid-template-columns: 1fr; }
+  .result-share-panel .final-actions { justify-content: flex-start; }
 }
 
 @media (max-width: 900px), (max-height: 690px) {
@@ -605,6 +616,8 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   .decision-bar > .primary { width: 100%; }
   .decision-summary { display: grid; grid-template-columns: repeat(2,1fr); }
   .book-header { align-items: flex-start; flex-direction: column; }
+  .share-modal-actions { align-items: stretch; flex-direction: column; }
+  .share-modal-actions .pixel-button { width: 100%; }
 }
 
 @media (prefers-reduced-motion: reduce) {
