@@ -10,6 +10,7 @@ const AUDIO_SEGMENTS = {
   debrief: { start: 135, end: 168 },
   transition: { start: 168, end: 179.4 },
 };
+const TEXT_SIZE_OPTIONS = { standard: "標準", large: "大", xlarge: "特大" };
 
 const TRAITS = [
   ["t1", "特質1｜個人當責", "對自身工作品質與核安結果負責"],
@@ -26,16 +27,16 @@ const TRAITS = [
 
 const TOOLS = [
   ["star", "STAR 自我檢查", "停、想、做、查"],
-  ["threeway", "三向溝通", "發令、複誦、確認"],
-  ["double", "雙重確認", "由另一人確認關鍵操作"],
-  ["independent", "獨立驗證", "用獨立來源確認設備或數值"],
-  ["alternative", "替代參數確認", "用不同來源建立完整狀況"],
+  ["threeway", "三向溝通", "發令者下令、接令者複誦、發令者確認"],
+  ["double", "雙重確認", "由第二人覆核同一項關鍵操作或設定"],
+  ["independent", "獨立驗證", "由不同人員或獨立資訊來源重新確認"],
+  ["alternative", "替代參數確認", "用不同物理參數判斷同一設備狀態"],
   ["stop", "停下來澄清", "資訊矛盾或不確定時暫停"],
   ["procedure", "遵守程序書", "依正確程序與進入條件執行"],
   ["tbm", "工具箱會議", "快速建立任務、風險與分工"],
   ["handover", "正式交接", "完整移交狀態、假設與待辦"],
   ["review", "工作後檢討", "檢查結果並萃取改善"],
-  ["point", "指認呼喚", "指向設備並清楚說出確認內容"],
+  ["point", "指認呼喚", "操作前指向目標設備並口頭確認"],
   ["conservative", "不確定時採取保守行動", "優先維持安全功能"],
 ].map(([id, name, description]) => ({ id, name, description }));
 
@@ -200,6 +201,30 @@ const ROUNDS = [
   decisions: round.decisions?.map(([id, title, description]) => ({ id, title, description })) || [],
 }));
 
+// 工具本身沒有好壞；以下判斷的是工具是否真的支持玩家最後採取的決策。
+const TOOL_DECISION_RULES = {
+  "r1-organize": { effective: ["threeway", "procedure", "tbm"], misapplied: [] },
+  "r1-clear": { effective: ["star"], misapplied: ["procedure", "tbm"] },
+  "r1-solo": { effective: ["star"], misapplied: ["threeway", "tbm"] },
+  "r2-accept": { effective: [], misapplied: ["alternative", "independent", "stop", "double"] },
+  "r2-verify": { effective: ["alternative", "independent", "stop"], misapplied: [] },
+  "r2-isolate": { effective: ["alternative", "independent", "double"], misapplied: [] },
+  "r3-isolate": { effective: ["alternative", "independent", "threeway"], misapplied: [] },
+  "r3-wait": { effective: ["alternative"], misapplied: [] },
+  "r3-trust": { effective: [], misapplied: ["alternative", "independent", "stop"] },
+  "r4-maintain": { effective: ["procedure", "alternative", "stop"], misapplied: [] },
+  "r4-reduce": { effective: ["procedure", "alternative", "double"], misapplied: [] },
+  "r4-stop": { effective: [], misapplied: ["procedure", "stop", "double", "alternative"] },
+  "r5-reassess": { effective: ["stop", "threeway", "independent"], misapplied: [] },
+  "r5-senior": { effective: [], misapplied: ["stop", "independent"] },
+  "r5-silence": { effective: [], misapplied: ["stop", "threeway", "independent", "tbm"] },
+  "r6-recover": { effective: ["alternative", "independent", "conservative"], misapplied: [] },
+  "r6-monitor": { effective: ["alternative", "independent"], misapplied: ["conservative"] },
+  "r6-normalize": { effective: [], misapplied: ["alternative", "independent", "stop", "conservative"] },
+};
+
+const TOOL_EFFECT_LABELS = { effective: "適用", redundant: "非必要", misapplied: "使用不當" };
+
 const ENDINGS = {
   A: { grade: "A", title: "提前辨識並成功控制", tone: "success", image: "assets/ending-a-v1.png", text: "你沒有將控制燈號視為設備實際位置的證明，並透過多項替代參數辨識持續洩漏。事故鏈在爐心冷卻受到明顯威脅前即被中斷。" },
   B: { grade: "B", title: "延遲辨識但成功穩定", tone: "success", image: "assets/ending-b-v1.png", text: "團隊一度採用錯誤推論，但你重新檢查最初假設、承認原判斷可能錯誤，並恢復爐心冷卻。部分安全裕度已損失，事件未持續擴大。" },
@@ -238,16 +263,19 @@ function initialState() {
       suppressedDissent: false, delayedReport: false, finalSafe: false,
     },
     score: { awareness: 5, culture: 3, tools: 2, team: 4 },
-    traitUse: {}, toolUse: {},
+    traitUse: {}, toolUse: {}, toolEffectiveUse: {}, toolMisuseCount: 0,
     ending: null, completedAt: null, lastOutcome: null,
     activeStep: "warning",
-    settings: { reducedMotion: false, audioEnabled: false, volume: 0.55 },
+    settings: { reducedMotion: false, audioEnabled: false, volume: 0.55, textSize: "large" },
   };
 }
 
 let state = loadState() || initialState();
-state.settings = { reducedMotion: false, audioEnabled: false, volume: 0.55, ...(state.settings || {}) };
+state.settings = { reducedMotion: false, audioEnabled: false, volume: 0.55, textSize: "large", ...(state.settings || {}) };
+if (!TEXT_SIZE_OPTIONS[state.settings.textSize]) state.settings.textSize = "large";
 state.activeStep ||= "warning";
+state.toolEffectiveUse ||= {};
+state.toolMisuseCount ||= 0;
 // 瀏覽器禁止未經互動自動播放；每次載入均由玩家主動開啟聲音。
 state.settings.audioEnabled = false;
 let modalOpen = false;
@@ -257,6 +285,8 @@ let shareInProgress = false;
 let toastTimer = null;
 let feedbackTimer = null;
 let lastLogbookCount = -1;
+let statusFeedback = null;
+let statusFeedbackTimer = null;
 const app = document.getElementById("app");
 const audioEngine = { context: null, master: null, tracks: [], activeTrack: null, segment: null, monitor: null, fade: null, switching: false, switchToken: 0, onceNext: null, endingTransitionPending: false };
 
@@ -456,6 +486,10 @@ function toggleAudio() {
 
 function setScreen(screen) { state.screen = screen; saveState(); render(); window.scrollTo({ top: 0, behavior: state.settings.reducedMotion ? "auto" : "smooth" }); }
 
+function applyTextSize() {
+  Object.keys(TEXT_SIZE_OPTIONS).forEach((size) => document.body.classList.toggle(`text-size-${size}`, state.settings.textSize === size));
+}
+
 function topbar() {
   return `<header class="topbar pixel-panel">
     <div class="brand"><div class="brand-mark" aria-hidden="true">◇</div><div><strong>失真的訊號</strong><span class="muted small"> / DISTORTED SIGNALS</span></div></div>
@@ -470,17 +504,25 @@ function topbar() {
 }
 
 function gameTopbar(round, hidden) {
+  const totalRounds = ROUNDS.length;
+  const remainingRounds = Math.max(0, totalRounds - round.number);
+  const roundProgress = Array.from({ length: totalRounds }, (_, index) => `<i class="${index < round.number ? "complete" : ""} ${index === round.number - 1 ? "current" : ""}"></i>`).join("");
   return `<header class="game-command-header pixel-panel">
     <div class="game-brand">
       <div class="brand-mark" aria-hidden="true">◇</div>
-      <div><strong>失真的訊號</strong><span>ROUND ${round.number} / 7・${round.time}</span></div>
+      <div><strong>失真的訊號</strong><span>PWR 二號機・${round.time}</span></div>
     </div>
-    <div class="game-round-title"><span class="eyebrow">二號機主控制室</span><strong>${esc(round.title)}</strong></div>
+    <div class="game-round-title" aria-label="目前為第 ${round.number} 回合，共 ${totalRounds} 回合，${remainingRounds ? `尚餘 ${remainingRounds} 回合` : "最終回合"}">
+      <div class="round-progress-copy"><b>第 ${round.number} 回合 <em>/ 共 ${totalRounds} 回合</em></b><small class="${remainingRounds ? "" : "final"}">${remainingRounds ? `尚餘 ${remainingRounds} 回合` : "最終回合"}</small></div>
+      <strong>${esc(round.title)}</strong>
+      <div class="round-progress-track" aria-hidden="true">${roundProgress}</div>
+    </div>
     <div class="status-strip">${renderCompactStatus(hidden)}</div>
     <div class="game-settings">
       <button class="settings-trigger pixel-button ghost" data-action="toggle-settings" aria-label="開啟設定選單" aria-expanded="${settingsMenuOpen}" title="設定">⚙</button>
       ${settingsMenuOpen ? `<div class="settings-menu pixel-panel" role="menu" aria-label="遊戲設定">
         <strong>遊戲設定</strong>
+        <div class="text-size-control" role="group" aria-label="控制室字體大小"><span>控制室字體</span><div class="text-size-options">${Object.entries(TEXT_SIZE_OPTIONS).map(([value, label]) => `<button class="text-size-option ${state.settings.textSize === value ? "active" : ""}" data-action="text-size" data-id="${value}" aria-pressed="${state.settings.textSize === value}">${label}</button>`).join("")}</div></div>
         <button class="pixel-button ghost" data-action="toggle-audio" aria-pressed="${state.settings.audioEnabled}">${state.settings.audioEnabled ? "聲音：開" : "聲音：關"}</button>
         ${state.settings.audioEnabled ? `<label class="volume-control"><span>音量</span><input type="range" min="0.1" max="1" step="0.1" value="${state.settings.volume}" data-action="volume" aria-label="背景音效音量"></label>` : ""}
         <button class="pixel-button ghost" data-action="toggle-motion" aria-pressed="${state.settings.reducedMotion}">${state.settings.reducedMotion ? "動畫：關" : "動畫：開"}</button>
@@ -493,6 +535,7 @@ function gameTopbar(round, hidden) {
 
 function render() {
   document.body.classList.toggle("reduce-motion", state.settings.reducedMotion);
+  applyTextSize();
   if (state.screen !== "game") { setAtmosphere("normal"); lastLogbookCount = -1; }
   if (state.screen === "briefing") renderBriefing();
   else if (state.screen === "game") renderGame();
@@ -539,7 +582,7 @@ function renderBriefing() {
         <div class="brief-list">
           <div class="brief-item"><div class="brief-num">01</div><div><strong>閱讀資訊</strong><br><span class="muted small">掌握事件、儀表、警報與班員回報。</span></div></div>
           <div class="brief-item"><div class="brief-num">02</div><div><strong>有限查證</strong><br><span class="muted small">每回合只有 2–3 點，不必全部用完。</span></div></div>
-          <div class="brief-item"><div class="brief-num">03</div><div><strong>選擇方法</strong><br><span class="muted small">特質與工具只有搭配正確行動才會得分。</span></div></div>
+          <div class="brief-item"><div class="brief-num">03</div><div><strong>選擇方法</strong><br><span class="muted small">特質最多 2 項；工具不限項數，但須與決策一致，多選會增加協調負荷。</span></div></div>
           <div class="brief-item"><div class="brief-num">04</div><div><strong>執行決策</strong><br><span class="muted small">確認本回合的具體操作與管理行動。</span></div></div>
         </div>
         <button class="pixel-button primary" data-action="start-rounds">進入控制室</button>
@@ -607,6 +650,13 @@ function alarmVisualLevel(atmosphere, alarmLoad) {
   return "alert";
 }
 
+function alarmLoadLabel(value) {
+  if (value >= 75) return "極高";
+  if (value >= 55) return "高";
+  if (value >= 30) return "中";
+  return "低";
+}
+
 function roundEvents(round) {
   if (round.id !== "r7") return round.events;
   const risk = riskLevel();
@@ -631,7 +681,7 @@ function renderGame() {
           <section class="scene pixel-panel ${atmosphere}" style="--scene-image:url('${sceneArtwork(round, atmosphere)}')" aria-label="主控制室事件場景">
             ${renderAlarmLights(atmosphere)}
             ${renderSceneMessages(round)}
-            <div class="scene-overlay"><div class="scene-caption"><span>主控制室 / 二號機</span><span class="alarm-state ${atmosphere === "stable" ? "" : "alarm-pulse"}">◆ ${alarmLabel(atmosphere)}</span></div></div>
+            <div class="scene-overlay"><div class="scene-caption"><span>主控制室 / 二號機</span><span class="alarm-state ${atmosphere === "stable" ? "" : "alarm-pulse"}"><b>◆ ${alarmLabel(atmosphere)}</b><small>警報負荷：${alarmLoadLabel(h.alarmLoad)}</small></span></div></div>
           </section>
           ${renderContextPanels(logEntries)}
         </section>
@@ -648,6 +698,7 @@ function renderGame() {
     ${modalOpen ? renderConfirmModal(round) : ""}
   </div>`;
   if (shouldScrollLogbook) scrollLogbookToLatest();
+  scheduleStatusFeedbackClear();
 }
 
 function scrollLogbookToLatest() {
@@ -674,7 +725,8 @@ function renderSceneMessages(round, investigationResults = state.investigationRe
     return `<article class="scene-message investigation-message ${isLatest ? "latest" : ""}" ${isLatest ? 'role="status"' : ""}><strong>查證結果 ${index + 1}${isLatest ? "・最新" : ""}</strong><p>${esc(result)}</p></article>`;
   }).reverse();
   const dialogueMessages = dialogues.map((dialogue) => `<article class="scene-message dialogue-message"><strong>${esc(dialogue.speaker)}</strong><p>${esc(dialogue.text)}</p></article>`);
-  const outcomeMessage = lastOutcome ? `<article class="scene-message outcome-message ${esc(lastOutcome.tone)}"><strong>上一回合：${esc(lastOutcome.decision)}</strong><p>${lastOutcome.impacts.map(esc).join("・")}</p></article>` : "";
+  const toolOutcome = lastOutcome?.toolEvaluation ? `<p class="tool-outcome">工具評估：${esc(lastOutcome.toolEvaluation.summary)}</p>` : "";
+  const outcomeMessage = lastOutcome ? `<article class="scene-message outcome-message ${esc(lastOutcome.tone)}"><strong>上一回合：${esc(lastOutcome.decision)}</strong><p>${lastOutcome.impacts.map(esc).join("・")}</p>${toolOutcome}</article>` : "";
   const initialCount = dialogueMessages.length + Number(Boolean(outcomeMessage));
   return `<div class="scene-message-zone" aria-label="主控制室即時訊息">
     <div class="scene-message-stack initial-message-stack ${initialCount >= 3 ? "dense" : ""}" aria-label="回合初始訊息">${outcomeMessage}${dialogueMessages.join("")}</div>
@@ -684,16 +736,54 @@ function renderSceneMessages(round, investigationResults = state.investigationRe
 
 function renderCompactStatus(hidden) {
   const items = [
-    ["核安裕度", "⬡", hidden.safetyMargin, false],
-    ["情境認知", "◇", hidden.situationalAwareness, false],
-    ["發言意願", "◖", hidden.speakUpClimate, false],
-    ["時間壓力", "◷", hidden.timePressure, true],
+    ["safetyMargin", "核安裕度", "⬡", hidden.safetyMargin, false],
+    ["situationalAwareness", "情境認知", "◇", hidden.situationalAwareness, false],
+    ["speakUpClimate", "發言意願", "◖", hidden.speakUpClimate, false],
+    ["timePressure", "時間壓力", "◷", hidden.timePressure, true],
   ];
-  return items.map(([label, symbol, value, inverse]) => {
+  return items.map(([key, label, symbol, value, inverse]) => {
     const effective = inverse ? 100 - value : value;
     const count = Math.max(1, Math.round(effective / 20));
-    return `<div class="compact-status" aria-label="${label}：${statusLevel(value, inverse)}"><span>${symbol}</span><div><strong>${label}</strong><div class="compact-pips">${Array.from({ length: 5 }, (_, index) => `<i class="${index < count ? "on" : ""}"></i>`).join("")}</div></div><small>${statusLevel(value, inverse)}</small></div>`;
+    const tone = effective >= 78 ? "good" : effective >= 55 ? "stressed" : effective >= 32 ? "warning" : "danger";
+    const change = statusFeedback?.changes?.[key];
+    const changeClass = change ? ` status-changing ${change.positive ? "positive" : "negative"}` : "";
+    const deltaLabel = change ? `${change.delta > 0 ? "▲ +" : "▼ "}${change.delta}` : "";
+    const feedbackLabel = change ? `，${statusFeedback.reason}，變化 ${change.delta > 0 ? "+" : ""}${change.delta}` : "";
+    return `<div class="compact-status status-${tone}${changeClass}" aria-label="${label}：${statusLevel(value, inverse)}${feedbackLabel}"><span>${symbol}</span><div><strong>${label}</strong><div class="compact-pips">${Array.from({ length: 5 }, (_, index) => `<i class="${index < count ? "on" : ""}"></i>`).join("")}</div></div><small>${statusLevel(value, inverse)}</small>${change ? `<b class="status-delta" title="${esc(statusFeedback.reason)}">${deltaLabel}</b>` : ""}</div>`;
   }).join("");
+}
+
+function buildStatusFeedback(before, after, reason) {
+  const metrics = {
+    safetyMargin: false,
+    situationalAwareness: false,
+    speakUpClimate: false,
+    timePressure: true,
+  };
+  const changes = {};
+  Object.entries(metrics).forEach(([key, inverse]) => {
+    const delta = Math.round((after[key] || 0) - (before[key] || 0));
+    if (!delta) return;
+    changes[key] = { delta, positive: inverse ? delta < 0 : delta > 0 };
+  });
+  return { reason, changes };
+}
+
+function queueStatusFeedback(before, after, reason) {
+  const next = buildStatusFeedback(before, after, reason);
+  statusFeedback = Object.keys(next.changes).length ? next : null;
+  clearTimeout(statusFeedbackTimer);
+  statusFeedbackTimer = null;
+}
+
+function scheduleStatusFeedbackClear() {
+  if (!statusFeedback || statusFeedbackTimer) return;
+  statusFeedbackTimer = setTimeout(() => {
+    statusFeedback = null;
+    statusFeedbackTimer = null;
+    document.querySelectorAll(".compact-status.status-changing").forEach((element) => element.classList.remove("status-changing", "positive", "negative"));
+    document.querySelectorAll(".status-delta").forEach((element) => element.remove());
+  }, state.settings.reducedMotion ? 900 : 2600);
 }
 
 function renderStepNavigation(round) {
@@ -715,7 +805,8 @@ function renderWorkflowStep(round) {
   } else if (state.activeStep === "investigate") {
     content = `<div class="workflow-heading"><div><span class="eyebrow">STEP 02</span><h2>查證行動</h2></div><div class="points" aria-label="剩餘查證點數 ${state.roundPoints}">${Array.from({ length: round.points }, (_, i) => `<span class="point-pip ${i >= state.roundPoints ? "empty" : ""}"></span>`).join("")}<b>${state.roundPoints}</b></div></div><div class="workflow-card-list">${round.investigations.map((inv) => renderInvestigation(inv)).join("")}</div>${state.investigationResults.length ? `<div class="latest-result"><span>最新查證結果</span><p>${esc(state.investigationResults.at(-1))}</p></div>` : ""}`;
   } else if (state.activeStep === "method") {
-    content = `<div class="workflow-heading"><div><span class="eyebrow">STEP 03</span><h2>選擇應用方法</h2></div><span class="muted small">各最多 2 項</span></div><h3 class="method-label">核安文化特質</h3><div class="select-grid">${round.traits.map((id) => renderSelectCard("trait", TRAITS.find((x) => x.id === id))).join("")}</div><h3 class="method-label">人因防錯工具</h3><div class="select-grid">${round.tools.map((id) => renderSelectCard("tool", TOOLS.find((x) => x.id === id))).join("")}</div>`;
+    const coordinationLoad = Math.max(0, state.selectedTools.length - 2);
+    content = `<div class="workflow-heading"><div><span class="eyebrow">STEP 03</span><h2>選擇應用方法</h2></div><span class="muted small">特質最多 2 項</span></div><h3 class="method-label">核安文化特質</h3><div class="select-grid">${round.traits.map((id) => renderSelectCard("trait", TRAITS.find((x) => x.id === id))).join("")}</div><div class="tool-heading"><h3 class="method-label">人因防錯工具</h3><span>已選 ${state.selectedTools.length} 項・不限上限</span></div><p class="tool-guidance ${coordinationLoad ? "warning" : ""}">${coordinationLoad ? `已產生 ${coordinationLoad} 級協調負荷；第三項以上會增加時間壓力。` : "只選本次決策確實會使用的工具；工具不限項數，但非必要或使用不當不會帶來好處。"}</p><div class="select-grid">${round.tools.map((id) => renderSelectCard("tool", TOOLS.find((x) => x.id === id))).join("")}</div>`;
   } else {
     content = `<div class="workflow-heading"><div><span class="eyebrow">STEP 04</span><h2>${round.id === "r7" ? "最後一道防線" : "具體決策"}</h2></div></div>${round.id === "r7" ? renderFinalChoices(round) : `<div class="decision-list">${round.decisions.map(renderDecision).join("")}</div>`}`;
   }
@@ -737,7 +828,10 @@ function buildLogEntries() {
     });
     const warningIndexes = isCurrent ? state.markedWarnings : (record?.markedWarnings || []);
     warningIndexes.forEach((warningIndex) => entries.push({ type: "warning", time: round.time, label: "值班經理標記", text: round.warnings[warningIndex], current: isCurrent }));
-    if (record) entries.push({ type: "decision", time: round.time, label: "值班經理決策", text: record.decision, current: false });
+    if (record) {
+      entries.push({ type: "decision", time: round.time, label: "值班經理決策", text: record.decision, current: false });
+      if (record.toolEvaluation) record.toolEvaluation.items.forEach((item) => entries.push({ type: `tool-${item.status}`, time: round.time, label: `工具評估・${item.label}`, text: `${item.name}：${item.explanation}`, current: false }));
+    }
   }
   return entries;
 }
@@ -793,6 +887,7 @@ function renderConfirmModal(round) {
     action = Object.entries(state.finalChoices).map(([group, id]) => round.finalChoices[group].find((x) => x[0] === id)?.[1]).join("＋");
   } else action = round.decisions.find((x) => x.id === state.selectedDecision)?.title;
   const unknown = Math.max(0, round.warnings.length - state.markedWarnings.length);
+  const excessTools = Math.max(0, state.selectedTools.length - 2);
   return `<div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <section class="modal pixel-panel">
       <div class="eyebrow">DECISION CHECK</div><h2 id="confirm-title">執行前確認</h2>
@@ -800,6 +895,7 @@ function renderConfirmModal(round) {
       <p><span class="muted">你仍未標記的可能警訊：</span><br>${unknown} 項</p>
       <p><span class="muted">核安文化特質：</span><br>${esc(traitNames)}</p>
       <p><span class="muted">人因防錯工具：</span><br>${esc(toolNames)}</p>
+      ${excessTools ? `<p class="coordination-warning"><strong>協調負荷提醒</strong>你選了 ${state.selectedTools.length} 項工具。執行時將增加時間壓力；請確認每項都確實支持這個決策。</p>` : ""}
       <div class="modal-actions"><button class="pixel-button" data-action="close-confirm">返回修改</button><button class="pixel-button primary" data-action="confirm-decision">確認執行</button></div>
     </section>
   </div>`;
@@ -852,12 +948,12 @@ function shouldRevealReliefDevicePossibility(roundIndex, investigationsUsed) {
   return roundIndex === 1 && investigationsUsed.some((id) => id.startsWith("r2-"));
 }
 
-function toggleLimited(key, id) {
+function toggleMethodSelection(key, id) {
   const list = state[key];
   const index = list.indexOf(id);
   if (index >= 0) list.splice(index, 1);
-  else if (list.length < 2) list.push(id);
-  else return showToast("每回合最多選擇 2 項");
+  else if (key === "selectedTraits" && list.length >= 2) return showToast("核安文化特質每回合最多選擇 2 項");
+  else list.push(id);
   const item = key === "selectedTraits" ? TRAITS.find((entry) => entry.id === id) : TOOLS.find((entry) => entry.id === id);
   saveState(); renderGame();
   triggerFeedback(index >= 0 ? "已取消選擇" : `已選擇：${item?.name || "項目"}`, "select");
@@ -867,6 +963,7 @@ function investigate(id) {
   const round = currentRound();
   const inv = round.investigations.find((x) => x.id === id);
   if (!inv || state.investigationsUsed.includes(id) || inv.cost > state.roundPoints) return;
+  const before = visibleStateSnapshot();
   playCue("inspect");
   state.roundPoints -= inv.cost;
   state.investigationsUsed.push(id);
@@ -880,8 +977,9 @@ function investigate(id) {
   if (inv.tags.includes("leadership")) { state.score.culture += 1.5; state.hidden.managementPressure = clamp(state.hidden.managementPressure + 4); }
   if (inv.tags.includes("badreport")) { state.flags.delayedReport = true; state.hidden.managementPressure = clamp(state.hidden.managementPressure - 8); }
   if (inv.tags.includes("delay")) applyTimeDamage(round.number >= 6 ? 9 : 4);
+  queueStatusFeedback(before, visibleStateSnapshot(), `查證：${inv.title}`);
   saveState(); renderGame();
-  triggerFeedback(`查證完成・剩餘 ${state.roundPoints} 點`, "inspect");
+  triggerFeedback(`查證完成：${inv.title}・剩餘 ${state.roundPoints} 點`, "inspect");
 }
 
 function applyTimeDamage(amount) {
@@ -895,14 +993,68 @@ function applyTimeDamage(amount) {
   }
 }
 
+function finalToolStatus(toolId, choices) {
+  const safeInjection = ["maintain", "restore"].includes(choices.injection);
+  if (toolId === "conservative") return safeInjection ? "effective" : "misapplied";
+  if (toolId === "threeway") {
+    if (choices.team === "silence") return "misapplied";
+    return choices.report === "escalate" || choices.team === "safety" ? "effective" : "redundant";
+  }
+  if (toolId === "double") {
+    if (choices.isolation === "none") return "misapplied";
+    return choices.isolation === "isolate" ? "effective" : "redundant";
+  }
+  if (toolId === "procedure") {
+    if (choices.injection === "stop" || choices.isolation === "none" || choices.report === "stable") return "misapplied";
+    return safeInjection && choices.isolation === "isolate" ? "effective" : "redundant";
+  }
+  return "redundant";
+}
+
+function formatToolEvaluation(items) {
+  return ["effective", "redundant", "misapplied"].map((status) => {
+    const names = items.filter((item) => item.status === status).map((item) => item.name);
+    return names.length ? `${TOOL_EFFECT_LABELS[status]}：${names.join("、")}` : "";
+  }).filter(Boolean).join("；");
+}
+
+function evaluateToolSelection(round, selectedTools, decisionId, finalChoices = {}) {
+  const rule = TOOL_DECISION_RULES[decisionId] || { effective: [], misapplied: [] };
+  const actionLabel = round.id === "r7" ? "四項最後防線決策" : (round.decisions.find((decision) => decision.id === decisionId)?.title || "本次決策");
+  const items = selectedTools.map((id) => {
+    const tool = TOOLS.find((entry) => entry.id === id);
+    const status = round.id === "r7" ? finalToolStatus(id, finalChoices) : rule.effective.includes(id) ? "effective" : rule.misapplied.includes(id) ? "misapplied" : "redundant";
+    const explanation = status === "effective"
+      ? `確實支持「${actionLabel}」：${tool?.description || ""}`
+      : status === "misapplied"
+        ? `與「${actionLabel}」不相符；使用工具的形式不能替代正確判斷。`
+        : `在「${actionLabel}」中不是關鍵防線，未增加工具分數。`;
+    return { id, name: tool?.name || id, status, label: TOOL_EFFECT_LABELS[status], explanation };
+  });
+  const counts = {
+    effective: items.filter((item) => item.status === "effective").length,
+    redundant: items.filter((item) => item.status === "redundant").length,
+    misapplied: items.filter((item) => item.status === "misapplied").length,
+  };
+  const coordinationLoad = Math.max(0, selectedTools.length - 2);
+  const coordinationPenalty = coordinationLoad ? .75 + Math.max(0, coordinationLoad - 1) * 1.25 : 0;
+  const scoreDelta = Math.round((counts.effective * 1.15 - counts.misapplied - coordinationPenalty) * 100) / 100;
+  const summary = `適用 ${counts.effective}・非必要 ${counts.redundant}・使用不當 ${counts.misapplied}${coordinationLoad ? `・協調負荷 ${coordinationLoad}` : ""}`;
+  return { items, counts, coordinationLoad, coordinationPenalty, scoreDelta, summary, detail: formatToolEvaluation(items) };
+}
+
 function applyMethodScores(round) {
   const goodTraits = state.selectedTraits.filter((id) => round.traits.slice(0, 3).includes(id));
-  const goodTools = state.selectedTools.filter((id) => round.tools.slice(0, 3).includes(id));
+  const toolEvaluation = evaluateToolSelection(round, state.selectedTools, state.selectedDecision, state.finalChoices);
   state.score.culture += goodTraits.length * 1.5;
-  state.score.tools += goodTools.length * 1.15;
+  state.score.tools += toolEvaluation.scoreDelta;
   state.score.awareness += Math.min(2, state.markedWarnings.length * .35);
   state.selectedTraits.forEach((id) => state.traitUse[id] = (state.traitUse[id] || 0) + 1);
   state.selectedTools.forEach((id) => state.toolUse[id] = (state.toolUse[id] || 0) + 1);
+  toolEvaluation.items.filter((item) => item.status === "effective").forEach((item) => state.toolEffectiveUse[item.id] = (state.toolEffectiveUse[item.id] || 0) + 1);
+  state.toolMisuseCount += toolEvaluation.counts.misapplied;
+  if (toolEvaluation.coordinationLoad) state.hidden.timePressure = clamp(state.hidden.timePressure + toolEvaluation.coordinationLoad * 2);
+  return toolEvaluation;
 }
 
 function applyDecision(round, decisionId) {
@@ -967,16 +1119,19 @@ function confirmDecision() {
   if (!canConfirm(round)) return;
   playCue("decision");
   const before = visibleStateSnapshot();
-  applyMethodScores(round);
+  const toolEvaluation = applyMethodScores(round);
   if (round.id === "r7") applyFinalChoices();
   else applyDecision(round, state.selectedDecision);
   if (!state.hidden.leakIsolated && state.roundIndex >= 1) applyTimeDamage(4 + state.roundIndex);
   const decisionTitle = round.id === "r7" ? "完成四項最後防線決策" : round.decisions.find((x) => x.id === state.selectedDecision)?.title;
-  state.lastOutcome = buildOutcome(decisionTitle, before, visibleStateSnapshot());
+  const after = visibleStateSnapshot();
+  state.lastOutcome = buildOutcome(decisionTitle, before, after);
+  state.lastOutcome.toolEvaluation = toolEvaluation;
+  queueStatusFeedback(before, after, `決策：${decisionTitle}`);
   state.records.push({
     round: round.number, time: round.time, title: round.title,
     decision: decisionTitle, markedWarnings: [...state.markedWarnings],
-    investigations: [...state.investigationsUsed], traits: [...state.selectedTraits], tools: [...state.selectedTools],
+    investigations: [...state.investigationsUsed], traits: [...state.selectedTraits], tools: [...state.selectedTools], toolEvaluation,
   });
   // 起始回合結束後，洩壓設備才進入「關閉指令送出但實際卡開」的隱藏狀態。
   if (round.id === "r1") state.chain.A = "active";
@@ -1072,7 +1227,15 @@ function renderResult() {
   const scores = calculateScores();
   const unseen = state.records.reduce((sum, rec) => sum + (ROUNDS[rec.round - 1].warnings.length - rec.markedWarnings.length), 0);
   const topTraits = Object.entries(state.traitUse).sort((a,b) => b[1]-a[1]).slice(0,3).map(([id]) => TRAITS.find((x) => x.id === id)?.name).filter(Boolean);
-  const topTools = Object.entries(state.toolUse).sort((a,b) => b[1]-a[1]).slice(0,3).map(([id]) => TOOLS.find((x) => x.id === id)?.name).filter(Boolean);
+  const topTools = Object.entries(state.toolEffectiveUse).sort((a,b) => b[1]-a[1]).slice(0,3).map(([id]) => TOOLS.find((x) => x.id === id)?.name).filter(Boolean);
+  const toolTotals = state.records.reduce((totals, record) => {
+    if (!record.toolEvaluation) return totals;
+    totals.effective += record.toolEvaluation.counts.effective;
+    totals.redundant += record.toolEvaluation.counts.redundant;
+    totals.misapplied += record.toolEvaluation.counts.misapplied;
+    totals.coordinationLoad += record.toolEvaluation.coordinationLoad;
+    return totals;
+  }, { effective: 0, redundant: 0, misapplied: 0, coordinationLoad: 0 });
   app.innerHTML = `<div class="shell">${topbar()}
     <section class="ending-hero ending-${ending.grade} pixel-panel" style="--ending-image:url('${ending.image}')">
       <div class="ending-copy"><div class="ending-grade">${ending.grade}</div><div class="eyebrow">事故結算 / ${scores.total} 分</div><h1>結局 ${ending.grade}｜${esc(ending.title)}</h1><p>${esc(ending.text)}</p></div>
@@ -1090,7 +1253,9 @@ function renderResult() {
         <ul class="learning-list">
           <li>未標記的關鍵警訊共 <strong class="amber">${unseen}</strong> 項。</li>
           <li>常用特質：${esc(topTraits.join("、") || "尚無明顯運用")}</li>
-          <li>常用工具：${esc(topTools.join("、") || "尚無明顯運用")}</li>
+          <li>有效運用工具：${esc(topTools.join("、") || "尚無明顯運用")}</li>
+          <li>工具判定：適用 <strong>${toolTotals.effective}</strong> 次、非必要 <strong>${toolTotals.redundant}</strong> 次、使用不當 <strong class="danger">${toolTotals.misapplied}</strong> 次。</li>
+          <li>${toolTotals.coordinationLoad ? `曾因同時採用過多工具產生 ${toolTotals.coordinationLoad} 級協調負荷。` : "工具選用保持聚焦，未產生額外協調負荷。"}</li>
           <li>${state.flags.recovered ? "你願意推翻原判斷，這是正向核安行為。" : "建議更早重新檢查最初假設。"}</li>
           <li>${state.flags.earlyIsolation ? "洩漏路徑在早期被切斷。" : "洩漏隔離有所延遲，安全裕度因此降低。"}</li>
           <li>${state.flags.suppressedDissent ? "不同意見曾受到壓制，這削弱了重要的人員防線。" : "團隊保有提出核安疑慮的空間。"}</li>
@@ -1124,7 +1289,7 @@ function resultShareDetails() {
   const ending = ENDINGS[state.ending || resolveEnding()];
   const scores = calculateScores();
   const topTrait = Object.entries(state.traitUse).sort((a, b) => b[1] - a[1]).map(([id]) => TRAITS.find((x) => x.id === id)?.name).find(Boolean) || "質疑的態度";
-  const topTool = Object.entries(state.toolUse).sort((a, b) => b[1] - a[1]).map(([id]) => TOOLS.find((x) => x.id === id)?.name).find(Boolean) || "替代參數確認";
+  const topTool = Object.entries(state.toolEffectiveUse).sort((a, b) => b[1] - a[1]).map(([id]) => TOOLS.find((x) => x.id === id)?.name).find(Boolean) || "替代參數確認";
   const url = publicGameUrl();
   return { ending, scores, topTrait, topTool, url, text: buildShareText(ending, scores, url) };
 }
@@ -1348,10 +1513,12 @@ function newGame() {
   const reducedMotion = state.settings?.reducedMotion || false;
   const audioEnabled = state.settings?.audioEnabled || false;
   const volume = state.settings?.volume ?? 0.55;
+  const textSize = TEXT_SIZE_OPTIONS[state.settings?.textSize] ? state.settings.textSize : "large";
   state = initialState();
   state.settings.reducedMotion = reducedMotion;
   state.settings.audioEnabled = audioEnabled;
   state.settings.volume = volume;
+  state.settings.textSize = textSize;
   localStorage.removeItem(SAVE_KEY);
   setScreen("briefing");
 }
@@ -1365,6 +1532,7 @@ app.addEventListener("click", (event) => {
   else if (action === "start-rounds") { state.screen = "game"; saveState(); renderGame(); }
   else if (action === "home") { settingsMenuOpen = false; closeShareFallback(); setScreen("home"); }
   else if (action === "reset") { if (confirm("確定要清除目前進度並重新開始嗎？")) { settingsMenuOpen = false; closeShareFallback(); newGame(); } }
+  else if (action === "text-size" && TEXT_SIZE_OPTIONS[id]) { state.settings.textSize = id; saveState(); render(); showToast(`控制室字體：${TEXT_SIZE_OPTIONS[id]}`); }
   else if (action === "share-result") prepareResultShare("share");
   else if (action === "download-result-card") prepareResultShare("download");
   else if (action === "download-share-card" && shareFallback) { downloadBlob(shareFallback.blob, shareFallback.filename); showToast("結果圖已下載"); }
@@ -1383,8 +1551,8 @@ app.addEventListener("click", (event) => {
     triggerFeedback(pos >= 0 ? "已取消警訊標記" : "警訊已加入清單", "mark");
   }
   else if (action === "investigate") investigate(id);
-  else if (action === "select-trait") toggleLimited("selectedTraits", id);
-  else if (action === "select-tool") toggleLimited("selectedTools", id);
+  else if (action === "select-trait") toggleMethodSelection("selectedTraits", id);
+  else if (action === "select-tool") toggleMethodSelection("selectedTools", id);
   else if (action === "decision") { state.selectedDecision = id; saveState(); renderGame(); triggerFeedback("具體決策已選定", "select"); }
   else if (action === "final-choice") { state.finalChoices[group] = id; saveState(); renderGame(); triggerFeedback("最終行動已更新", "select"); }
   else if (action === "open-confirm") { modalOpen = true; renderGame(); }
@@ -1412,6 +1580,6 @@ document.addEventListener("visibilitychange", () => {
   else audioEngine.context.resume().catch(() => {});
 });
 
-window.__DISTORTED_SIGNALS__ = { ROUNDS, TRAITS, TOOLS, ENDINGS, AUDIO_SEGMENTS, initialState, calculateScores, resolveEnding, buildLogEntries, renderSceneMessages, shouldRevealReliefDevicePossibility, sceneArtwork, alarmVisualLevel, renderGame, renderResult, buildShareText, resultCardFileName };
+window.__DISTORTED_SIGNALS__ = { ROUNDS, TRAITS, TOOLS, ENDINGS, AUDIO_SEGMENTS, TEXT_SIZE_OPTIONS, initialState, calculateScores, resolveEnding, buildLogEntries, renderSceneMessages, shouldRevealReliefDevicePossibility, sceneArtwork, alarmVisualLevel, alarmLoadLabel, buildStatusFeedback, evaluateToolSelection, renderGame, renderResult, buildShareText, resultCardFileName };
 prepareAudioTracks();
 render();
