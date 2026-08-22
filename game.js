@@ -225,6 +225,18 @@ const TOOL_DECISION_RULES = {
 
 const TOOL_EFFECT_LABELS = { effective: "適用", redundant: "非必要", misapplied: "使用不當" };
 
+const TUTORIAL_STEPS = [
+  { title: "閱讀值班 Log 簿", goal: "先理解交接資訊，找出需要接班後繼續處理的事項。" },
+  { title: "標記待確認事項", goal: "把尚未確認的資訊標記為警訊，避免它在交接後消失。" },
+  { title: "執行查證", goal: "用有限的查證行動補齊證據，不必把所有按鈕都按一次。" },
+  { title: "選擇應用方法", goal: "選擇真正會用於本次行動的核安文化特質與人因防錯工具。" },
+  { title: "作成並執行決策", goal: "根據已知資訊決定下一步，確認後才會推進情境。" },
+];
+
+function initialTutorialState() {
+  return { step: 0, read: false, warning: false, investigated: false, trait: false, tool: false, decision: false, completed: false, enteredGame: false };
+}
+
 const ENDINGS = {
   A: { grade: "A", title: "提前辨識並成功控制", tone: "success", image: "assets/ending-a-v1.png", text: "你沒有將控制燈號視為設備實際位置的證明，並透過多項替代參數辨識持續洩漏。事故鏈在爐心冷卻受到明顯威脅前即被中斷。" },
   B: { grade: "B", title: "延遲辨識但成功穩定", tone: "success", image: "assets/ending-b-v1.png", text: "團隊一度採用錯誤推論，但你重新檢查最初假設、承認原判斷可能錯誤，並恢復爐心冷卻。部分安全裕度已損失，事件未持續擴大。" },
@@ -242,10 +254,12 @@ function initialState() {
     markedWarnings: [],
     investigationsUsed: [],
     investigationResults: [],
+    roundActionLog: [],
     selectedTraits: [],
     selectedTools: [],
     selectedDecision: null,
     finalChoices: {},
+    tutorial: initialTutorialState(),
     records: [],
     hidden: {
       coolantInventory: 92, leakSeverity: 20, coreCooling: 94,
@@ -271,11 +285,26 @@ function initialState() {
 }
 
 let state = loadState() || initialState();
+const hadTutorialState = Boolean(state.tutorial);
+const hadRoundActionLog = Array.isArray(state.roundActionLog);
 state.settings = { reducedMotion: false, audioEnabled: false, volume: 0.55, textSize: "large", ...(state.settings || {}) };
 if (!TEXT_SIZE_OPTIONS[state.settings.textSize]) state.settings.textSize = "large";
 state.activeStep ||= "warning";
+state.tutorial = { ...initialTutorialState(), ...(state.tutorial || {}) };
+if (!hadTutorialState && (state.screen === "game" || state.screen === "result" || state.records.length || state.roundIndex > 0)) state.tutorial.enteredGame = true;
 state.toolEffectiveUse ||= {};
 state.toolMisuseCount ||= 0;
+state.roundActionLog = Array.isArray(state.roundActionLog) ? state.roundActionLog : [];
+if (!hadRoundActionLog) {
+  const savedRound = ROUNDS[state.roundIndex];
+  (state.investigationsUsed || []).forEach((id) => {
+    const investigation = savedRound?.investigations.find((item) => item.id === id);
+    if (investigation) state.roundActionLog.push({ type: "investigation", time: savedRound.time, label: "查證結果", text: investigation.result });
+  });
+  (state.markedWarnings || []).forEach((warningIndex) => {
+    if (savedRound?.warnings[warningIndex]) state.roundActionLog.push({ type: "warning", time: savedRound.time, label: "值班經理標記", text: savedRound.warnings[warningIndex] });
+  });
+}
 // 瀏覽器禁止未經互動自動播放；每次載入均由玩家主動開啟聲音。
 state.settings.audioEnabled = false;
 let modalOpen = false;
@@ -538,13 +567,15 @@ function render() {
   applyTextSize();
   if (state.screen !== "game") { setAtmosphere("normal"); lastLogbookCount = -1; }
   if (state.screen === "briefing") renderBriefing();
+  else if (state.screen === "tutorial") renderTutorial();
   else if (state.screen === "game") renderGame();
   else if (state.screen === "result") renderResult();
   else renderHome();
 }
 
 function renderHome() {
-  const hasSave = state.records.length > 0 || state.roundIndex > 0;
+  const hasTutorialSave = !state.tutorial.enteredGame && (state.tutorial.step > 0 || state.tutorial.completed);
+  const hasSave = hasTutorialSave || state.records.length > 0 || state.roundIndex > 0;
   app.innerHTML = `<div class="shell">${topbar()}
     <section class="hero pixel-panel" aria-labelledby="game-title">
       <div class="hero-copy">
@@ -558,7 +589,7 @@ function renderHome() {
         </div>
         <div class="hero-actions">
           <button class="pixel-button primary" data-action="new-game">開始值班</button>
-          ${hasSave ? `<button class="pixel-button" data-action="resume">繼續第 ${Math.min(state.roundIndex + 1, 7)} 回合</button>` : ""}
+          ${hasSave ? `<button class="pixel-button" data-action="resume">${hasTutorialSave ? "繼續值班交接" : `繼續第 ${Math.min(state.roundIndex + 1, 7)} 回合`}</button>` : ""}
         </div>
         ${state.settings.audioEnabled ? "" : `<button class="audio-start-prompt" data-action="toggle-audio"><span class="audio-prompt-icon" aria-hidden="true">♫</span><span><strong>建議開啟背景音樂</strong><small>點擊這裡，以聲音感受事故緊急程度的變化</small></span></button>`}
         <p class="save-note"><span aria-hidden="true">▣</span> 遊戲會自動保存在此瀏覽器</p>
@@ -575,9 +606,9 @@ function renderBriefing() {
         <div class="eyebrow">任務簡報 / PWR 型電廠二號機主控制室</div>
         <h1>你是本班值班經理</h1>
         <div class="briefing-story">
-          <p><strong>06:55</strong>　你完成初步交接。機組保持滿載，主要安全功能均在正常待命狀態。</p>
-          <p><strong>07:00</strong>　二次側飼水流量突然偏離，汽機跳脫、反應器急停，數十項警報同時進入。</p>
-          <p>自動安全系統開始動作。你必須接管事件指揮，依程序確認安全功能、分派班組任務並回應持續進入的通報。</p>
+          <p><strong>06:55</strong>　你抵達二號機主控制室，準備從夜班值班經理手中接管機組。</p>
+          <p>正式事故推演共有七回合。每回合都要依序閱讀資訊、標記警訊、選擇查證、運用方法，最後執行決策。</p>
+          <p>先完成一次不計分的值班交接，熟悉控制室的資訊與操作方式。</p>
         </div>
         <div class="brief-list">
           <div class="brief-item"><div class="brief-num">01</div><div><strong>閱讀資訊</strong><br><span class="muted small">掌握事件、儀表、警報與班員回報。</span></div></div>
@@ -585,10 +616,80 @@ function renderBriefing() {
           <div class="brief-item"><div class="brief-num">03</div><div><strong>選擇方法</strong><br><span class="muted small">特質最多 2 項；工具不限項數，但須與決策一致，多選會增加協調負荷。</span></div></div>
           <div class="brief-item"><div class="brief-num">04</div><div><strong>執行決策</strong><br><span class="muted small">確認本回合的具體操作與管理行動。</span></div></div>
         </div>
-        <button class="pixel-button primary" data-action="start-rounds">進入控制室</button>
+        <div class="briefing-actions"><button class="pixel-button primary" data-action="start-tutorial">開始值班交接（教學）</button><button class="pixel-button ghost" data-action="skip-tutorial">略過教學，直接開始</button></div>
+        <p class="muted small tutorial-duration">約 2 分鐘・不計分・選錯不扣分</p>
       </section>
     </div>
   </div>`;
+}
+
+function tutorialHeader() {
+  const step = Math.min(state.tutorial.step, TUTORIAL_STEPS.length - 1);
+  const complete = state.tutorial.completed;
+  const progress = complete ? TUTORIAL_STEPS.length : step + 1;
+  return `<header class="tutorial-command-header pixel-panel">
+    <div><span class="eyebrow">TRAINING / 06:58</span><h1>值班交接・互動教學</h1></div>
+    <div class="tutorial-progress-copy"><strong>${complete ? "教學完成" : `教學 ${progress} / ${TUTORIAL_STEPS.length}`}</strong><span>${complete ? "準備進入正式事故推演" : esc(TUTORIAL_STEPS[step].title)}</span></div>
+    <div class="tutorial-progress-track" aria-label="教學進度 ${progress} / ${TUTORIAL_STEPS.length}">${TUTORIAL_STEPS.map((_, index) => `<i class="${index < progress ? "complete" : ""} ${!complete && index === step ? "current" : ""}"></i>`).join("")}</div>
+    <button class="pixel-button ghost" data-action="${complete ? "tutorial-finish" : "skip-tutorial"}">${complete ? "開始第 1 回合" : "略過教學"}</button>
+  </header>`;
+}
+
+function tutorialLogbook() {
+  const entries = [
+    ["06:35", "機組狀態", "二號機維持滿載運轉，主要參數平穩。"],
+    ["06:42", "夜班紀錄", "備用設備 B 已完成例行試轉。"],
+    ["06:50", "未結事項", "試轉結果正常，但現場確認簽核尚未登錄值班 Log 簿。"],
+  ];
+  return `<section class="tutorial-logbook pixel-panel" aria-label="教學值班 Log 簿">
+    <header class="book-header"><strong>值班 Log 簿 <b>3</b></strong><span class="muted small">夜班交接紀錄</span></header>
+    <div class="tutorial-log-entries">${entries.map(([time, label, copy], index) => index === 2 && !state.tutorial.read
+      ? `<button class="tutorial-log-entry focus-target" data-action="tutorial-read"><time>${time}</time><p><strong>${label}：</strong>${copy}</p><span>點擊閱讀</span></button>`
+      : `<article class="tutorial-log-entry ${index === 2 ? "reviewed" : ""}"><time>${time}</time><p><strong>${label}：</strong>${copy}</p>${index === 2 && state.tutorial.read ? "<span>已閱讀</span>" : ""}</article>`).join("")}</div>
+  </section>`;
+}
+
+function tutorialScene() {
+  const t = state.tutorial;
+  const message = t.completed
+    ? { speaker: "控制室廣播", copy: "二次側飼水流量異常。汽機跳脫！", tone: "alarm" }
+    : t.investigated
+      ? { speaker: "夜班值班經理", copy: "試轉紀錄與現場回報一致；簽核尚未登錄，需列入接班後追蹤。", tone: "verified" }
+      : { speaker: "夜班值班經理", copy: "機組整體平穩。請你確認 Log 簿中的未結事項，再決定如何交接。", tone: "normal" };
+  return `<section class="tutorial-scene pixel-panel ${message.tone}" aria-label="交班中的二號機主控制室">
+    <div class="tutorial-scene-badge"><span>${t.completed ? "07:00" : "06:58"}</span><strong>${t.completed ? "警報進入" : "交班作業中"}</strong></div>
+    <article class="tutorial-dialogue">${renderSpeakerAvatar(message.speaker)}<div class="tutorial-dialogue-copy"><strong>${esc(message.speaker)}</strong><p>${esc(message.copy)}</p></div></article>
+  </section>`;
+}
+
+function tutorialChoice(action, id, title, copy, selected = false) {
+  return `<button class="select-card tutorial-choice ${selected ? "selected" : ""}" data-action="${action}" data-id="${id}" aria-pressed="${selected}"><strong>${esc(title)}</strong><span>${esc(copy)}</span></button>`;
+}
+
+function renderTutorialTask() {
+  const t = state.tutorial;
+  if (t.completed) return `<div class="tutorial-complete-panel"><div class="tutorial-complete-icon">!</div><span class="eyebrow">TUTORIAL COMPLETE</span><h2>交接完成，警報突然響起</h2><p>你已練習正式遊戲每回合都會使用的四項操作。接下來共有七回合；每次執行決策後，情境與指標都會改變。</p><ul><li>先讀 Log 簿與控制室回報</li><li>標記矛盾或尚未確認事項</li><li>以有限點數查證關鍵資訊</li><li>選擇方法、作成決策並確認執行</li></ul><button class="pixel-button primary" data-action="tutorial-finish">回應警報・開始第 1 回合</button></div>`;
+  const step = t.step;
+  const guide = `<div class="tutorial-guide"><span>現在要做什麼</span><h2>${esc(TUTORIAL_STEPS[step].title)}</h2><p>${esc(TUTORIAL_STEPS[step].goal)}</p></div>`;
+  if (step === 0) return `${guide}<div class="tutorial-task-placeholder"><strong>請看左下方的值班 Log 簿</strong><p>發光框代表目前可以操作的位置。點擊「未結事項」閱讀完整內容。</p><span class="tutorial-arrow">↙</span></div>`;
+  if (step === 1) return `${guide}<p class="selection-note">哪一項需要接班後繼續確認？</p><div class="workflow-card-list">${tutorialChoice("tutorial-warning", "normal", "主要參數平穩", "目前沒有矛盾，不需標記。")}${tutorialChoice("tutorial-warning", "unconfirmed", "現場確認簽核尚未登錄", "這是尚未完成的交接事項。", t.warning)}${tutorialChoice("tutorial-warning", "full-power", "機組維持滿載", "這是正常運轉狀態。")}</div>`;
+  if (step === 2) return `${guide}<p class="selection-note">查證點數有限，選擇能直接確認未結事項的行動。</p><div class="points tutorial-points"><span class="point-pip"></span><b>1 點</b></div><div class="workflow-card-list"><article class="investigation-card focus-target"><header><h4>查看試轉紀錄並詢問夜班</h4><span class="cost">1 點</span></header><p>比對書面紀錄、現場回報與待簽核項目。</p><button class="pixel-button ghost" data-action="tutorial-investigate" data-id="records">執行查證</button></article><article class="investigation-card"><header><h4>再次查看總覽盤</h4><span class="cost">1 點</span></header><p>只能確認機組目前平穩，無法確認試轉簽核。</p><button class="pixel-button ghost" data-action="tutorial-investigate" data-id="overview">執行查證</button></article></div>`;
+  if (step === 3) return `${guide}<p class="selection-note">這次交接要由你負責追蹤，並把狀態完整移交。各選一項。</p><h3 class="method-label">核安文化特質</h3><div class="select-grid">${tutorialChoice("tutorial-method", "trait-accountability", "個人當責", "對接班後的未結事項負責。", t.trait)}${tutorialChoice("tutorial-method", "trait-learning", "持續學習", "適合事後改善，但不是本次交接的重點。")}</div><h3 class="method-label">人因防錯工具</h3><div class="select-grid">${tutorialChoice("tutorial-method", "tool-handover", "正式交接", "完整移交狀態、假設與待辦。", t.tool)}${tutorialChoice("tutorial-method", "tool-review", "工作後檢討", "用於工作完成後回顧，不取代交接。")}</div><p class="tutorial-selection-status">已完成：${t.trait ? "特質 ✓" : "特質尚未選擇"}・${t.tool ? "工具 ✓" : "工具尚未選擇"}</p>`;
+  return `${guide}<p class="selection-note">查證結果正常，但簽核仍未完成。你要如何接班？</p><div class="decision-list">${tutorialChoice("tutorial-decision", "track", "列入未結事項，接班後持續追蹤", "保留責任歸屬與後續確認要求。", t.decision)}${tutorialChoice("tutorial-decision", "close", "口頭確認正常，直接結案", "尚未完成的簽核可能在交接後消失。")}</div><div class="tutorial-confirm-dock"><p>執行決策後，教學情境才會推進。</p><button class="pixel-button primary" data-action="tutorial-confirm" ${t.decision ? "" : "disabled"}>確認並完成交接</button></div>`;
+}
+
+function renderTutorial() {
+  app.innerHTML = `<div class="shell tutorial-shell">${topbar()}${tutorialHeader()}<main class="tutorial-console"><section class="tutorial-context">${tutorialScene()}${tutorialLogbook()}</section><aside class="tutorial-workflow pixel-panel" aria-live="polite">${renderTutorialTask()}</aside></main><footer class="tutorial-footer pixel-panel"><span><strong>本關目標：</strong>學會正式遊戲的操作流程，不影響分數。</span><span>正式遊戲：共 7 回合・完成後進入結算</span></footer></div>`;
+}
+
+function startRounds() {
+  state.tutorial.completed = true;
+  state.tutorial.enteredGame = true;
+  state.screen = "game";
+  saveState();
+  renderGame();
+  showToast("第 1 回合開始：先讀左側資訊，再從右側 STEP 01 標記警訊");
+  window.scrollTo({ top: 0, behavior: state.settings.reducedMotion ? "auto" : "smooth" });
 }
 
 function currentRound() { return ROUNDS[state.roundIndex]; }
@@ -671,6 +772,8 @@ function renderGame() {
   const h = state.hidden;
   const atmosphere = atmosphereLevel();
   const logEntries = buildLogEntries();
+  const previousLogbook = document.querySelector(".log-entries");
+  const previousLogbookScrollTop = previousLogbook?.scrollTop || 0;
   const shouldScrollLogbook = logEntries.length !== lastLogbookCount;
   lastLogbookCount = logEntries.length;
   setAtmosphere(atmosphere);
@@ -698,7 +801,13 @@ function renderGame() {
     ${modalOpen ? renderConfirmModal(round) : ""}
   </div>`;
   if (shouldScrollLogbook) scrollLogbookToLatest();
+  else restoreLogbookPosition(previousLogbookScrollTop);
   scheduleStatusFeedbackClear();
+}
+
+function restoreLogbookPosition(scrollTop) {
+  const logbook = document.querySelector(".log-entries");
+  if (logbook) logbook.scrollTop = scrollTop;
 }
 
 function scrollLogbookToLatest() {
@@ -716,6 +825,24 @@ function sceneArtwork(round, atmosphere) {
   return "assets/control-room.png";
 }
 
+function speakerAvatarClass(speaker) {
+  const avatarBySpeaker = {
+    "夜班值班經理": "manager",
+    "廠級主管": "manager",
+    "資深運轉員": "senior",
+    "年輕運轉員": "young",
+    "現場操作員": "field",
+    "控制室紀錄": "records",
+    "控制室廣播": "comms",
+    "事件協調頻道": "comms",
+  };
+  return avatarBySpeaker[speaker] || "records";
+}
+
+function renderSpeakerAvatar(speaker) {
+  return `<span class="speaker-avatar avatar-${speakerAvatarClass(speaker)}" aria-hidden="true"></span>`;
+}
+
 function renderSceneMessages(round, investigationResults = state.investigationResults, lastOutcome = state.lastOutcome) {
   const dialogues = round.dialogues
     .filter((dialogue) => !dialogue.when || (dialogue.when === "speak" ? state.hidden.speakUpClimate >= 55 : state.hidden.speakUpClimate < 55))
@@ -724,7 +851,7 @@ function renderSceneMessages(round, investigationResults = state.investigationRe
     const isLatest = index === investigationResults.length - 1;
     return `<article class="scene-message investigation-message ${isLatest ? "latest" : ""}" ${isLatest ? 'role="status"' : ""}><strong>查證結果 ${index + 1}${isLatest ? "・最新" : ""}</strong><p>${esc(result)}</p></article>`;
   }).reverse();
-  const dialogueMessages = dialogues.map((dialogue) => `<article class="scene-message dialogue-message"><strong>${esc(dialogue.speaker)}</strong><p>${esc(dialogue.text)}</p></article>`);
+  const dialogueMessages = dialogues.map((dialogue) => `<article class="scene-message dialogue-message">${renderSpeakerAvatar(dialogue.speaker)}<div class="scene-message-copy"><strong>${esc(dialogue.speaker)}</strong><p>${esc(dialogue.text)}</p></div></article>`);
   const toolOutcome = lastOutcome?.toolEvaluation ? `<p class="tool-outcome">工具評估：${esc(lastOutcome.toolEvaluation.summary)}</p>` : "";
   const outcomeMessage = lastOutcome ? `<article class="scene-message outcome-message ${esc(lastOutcome.tone)}"><strong>上一回合：${esc(lastOutcome.decision)}</strong><p>${lastOutcome.impacts.map(esc).join("・")}</p>${toolOutcome}</article>` : "";
   const initialCount = dialogueMessages.length + Number(Boolean(outcomeMessage));
@@ -821,19 +948,28 @@ function buildLogEntries() {
     const isCurrent = roundIndex === state.roundIndex;
     roundEvents(round).forEach((text, eventIndex) => entries.push({ type: /壓力|溫度|水位|流量|注水/.test(text) ? "instrument" : "event", time: round.time, label: eventIndex ? "系統事件" : "事件起點", text, current: isCurrent }));
     round.dialogues.filter((dialogue) => !dialogue.when || (dialogue.when === "speak" ? state.hidden.speakUpClimate >= 55 : state.hidden.speakUpClimate < 55)).forEach((dialogue) => entries.push({ type: "report", time: round.time, label: dialogue.speaker, text: dialogue.text, current: isCurrent }));
-    const investigationIds = isCurrent ? state.investigationsUsed : (record?.investigations || []);
-    investigationIds.forEach((id) => {
-      const investigation = round.investigations.find((item) => item.id === id);
-      if (investigation) entries.push({ type: "investigation", time: round.time, label: "查證結果", text: investigation.result, current: isCurrent });
-    });
-    const warningIndexes = isCurrent ? state.markedWarnings : (record?.markedWarnings || []);
-    warningIndexes.forEach((warningIndex) => entries.push({ type: "warning", time: round.time, label: "值班經理標記", text: round.warnings[warningIndex], current: isCurrent }));
-    if (record) {
+    const chronologicalActions = isCurrent ? state.roundActionLog : record?.actionLog;
+    if (Array.isArray(chronologicalActions)) {
+      chronologicalActions.forEach((entry) => entries.push({ ...entry, time: entry.time || round.time, current: isCurrent }));
+    } else {
+      // 舊版已完成回合沒有時間序列，只能依原有資料重建顯示。
+      (record?.investigations || []).forEach((id) => {
+        const investigation = round.investigations.find((item) => item.id === id);
+        if (investigation) entries.push({ type: "investigation", time: round.time, label: "查證結果", text: investigation.result, current: false });
+      });
+      (record?.markedWarnings || []).forEach((warningIndex) => entries.push({ type: "warning", time: round.time, label: "值班經理標記", text: round.warnings[warningIndex], current: false }));
+    }
+    if (record && !Array.isArray(record.actionLog)) {
       entries.push({ type: "decision", time: round.time, label: "值班經理決策", text: record.decision, current: false });
       if (record.toolEvaluation) record.toolEvaluation.items.forEach((item) => entries.push({ type: `tool-${item.status}`, time: round.time, label: `工具評估・${item.label}`, text: `${item.name}：${item.explanation}`, current: false }));
     }
   }
   return entries;
+}
+
+function appendRoundLog(type, label, text) {
+  const round = currentRound();
+  state.roundActionLog.push({ type, time: round?.time || "--:--", label, text });
 }
 
 function renderContextPanels(entries = buildLogEntries()) {
@@ -977,6 +1113,7 @@ function investigate(id) {
   if (inv.tags.includes("leadership")) { state.score.culture += 1.5; state.hidden.managementPressure = clamp(state.hidden.managementPressure + 4); }
   if (inv.tags.includes("badreport")) { state.flags.delayedReport = true; state.hidden.managementPressure = clamp(state.hidden.managementPressure - 8); }
   if (inv.tags.includes("delay")) applyTimeDamage(round.number >= 6 ? 9 : 4);
+  appendRoundLog("investigation", "查證結果", inv.result);
   queueStatusFeedback(before, visibleStateSnapshot(), `查證：${inv.title}`);
   saveState(); renderGame();
   triggerFeedback(`查證完成：${inv.title}・剩餘 ${state.roundPoints} 點`, "inspect");
@@ -1128,10 +1265,13 @@ function confirmDecision() {
   state.lastOutcome = buildOutcome(decisionTitle, before, after);
   state.lastOutcome.toolEvaluation = toolEvaluation;
   queueStatusFeedback(before, after, `決策：${decisionTitle}`);
+  appendRoundLog("decision", "值班經理決策", decisionTitle);
+  toolEvaluation.items.forEach((item) => appendRoundLog(`tool-${item.status}`, `工具評估・${item.label}`, `${item.name}：${item.explanation}`));
   state.records.push({
     round: round.number, time: round.time, title: round.title,
     decision: decisionTitle, markedWarnings: [...state.markedWarnings],
     investigations: [...state.investigationsUsed], traits: [...state.selectedTraits], tools: [...state.selectedTools], toolEvaluation,
+    actionLog: state.roundActionLog.map((entry) => ({ ...entry })),
   });
   // 起始回合結束後，洩壓設備才進入「關閉指令送出但實際卡開」的隱藏狀態。
   if (round.id === "r1") state.chain.A = "active";
@@ -1182,6 +1322,7 @@ function resetRoundState() {
   state.markedWarnings = [];
   state.investigationsUsed = [];
   state.investigationResults = [];
+  state.roundActionLog = [];
   state.selectedTraits = [];
   state.selectedTools = [];
   state.selectedDecision = null;
@@ -1523,13 +1664,67 @@ function newGame() {
   setScreen("briefing");
 }
 
+function advanceTutorial(step, message) {
+  state.tutorial.step = step;
+  saveState();
+  renderTutorial();
+  triggerFeedback(message, "select");
+}
+
+function handleTutorialAction(action, id) {
+  const t = state.tutorial;
+  if (action === "tutorial-read" && t.step === 0) {
+    t.read = true;
+    advanceTutorial(1, "已讀取未結事項・下一步：標記警訊");
+    return;
+  }
+  if (action === "tutorial-warning" && t.step === 1) {
+    if (id !== "unconfirmed") return showToast("再想想：請標記尚未完成確認、可能在交接後遺失的資訊");
+    t.warning = true;
+    playCue("mark");
+    advanceTutorial(2, "警訊已標記・下一步：執行查證");
+    return;
+  }
+  if (action === "tutorial-investigate" && t.step === 2) {
+    if (id !== "records") return showToast("這項行動無法確認簽核狀態；請選能直接比對交接紀錄的查證");
+    t.investigated = true;
+    playCue("inspect");
+    advanceTutorial(3, "查證完成・下一步：選擇應用方法");
+    return;
+  }
+  if (action === "tutorial-method" && t.step === 3) {
+    if (id === "trait-accountability") t.trait = !t.trait;
+    else if (id === "tool-handover") t.tool = !t.tool;
+    else return showToast(id.startsWith("trait-") ? "這次重點是由接班者負責追蹤未結事項" : "這次需要的是交接工具，不是工作完成後的檢討");
+    if (t.trait && t.tool) return advanceTutorial(4, "方法已選定・下一步：作成決策");
+    saveState(); renderTutorial();
+    triggerFeedback(t.trait ? "已選擇特質：個人當責" : t.tool ? "已選擇工具：正式交接" : "已取消選擇", "select");
+    return;
+  }
+  if (action === "tutorial-decision" && t.step === 4) {
+    if (id !== "track") return showToast("簽核尚未完成，直接結案會讓未結事項失去追蹤");
+    t.decision = true;
+    saveState(); renderTutorial();
+    triggerFeedback("決策已選定・請確認執行", "select");
+    return;
+  }
+  if (action === "tutorial-confirm" && t.step === 4 && t.decision) {
+    t.completed = true;
+    playCue("decision");
+    saveState(); renderTutorial();
+    triggerFeedback("值班交接完成・正式事故即將開始", "decision");
+  }
+}
+
 app.addEventListener("click", (event) => {
   const button = event.target.closest("[data-action]");
   if (!button || button.disabled) return;
   const { action, id, group } = button.dataset;
   if (action === "new-game") newGame();
-  else if (action === "resume") setScreen(state.ending ? "result" : "game");
-  else if (action === "start-rounds") { state.screen = "game"; saveState(); renderGame(); }
+  else if (action === "resume") setScreen(state.ending ? "result" : !state.tutorial.enteredGame && (state.tutorial.step > 0 || state.tutorial.completed) ? "tutorial" : "game");
+  else if (action === "start-tutorial") { state.tutorial = initialTutorialState(); setScreen("tutorial"); }
+  else if (action === "skip-tutorial" || action === "tutorial-finish") startRounds();
+  else if (action.startsWith("tutorial-")) handleTutorialAction(action, id);
   else if (action === "home") { settingsMenuOpen = false; closeShareFallback(); setScreen("home"); }
   else if (action === "reset") { if (confirm("確定要清除目前進度並重新開始嗎？")) { settingsMenuOpen = false; closeShareFallback(); newGame(); } }
   else if (action === "text-size" && TEXT_SIZE_OPTIONS[id]) { state.settings.textSize = id; saveState(); render(); showToast(`控制室字體：${TEXT_SIZE_OPTIONS[id]}`); }
@@ -1546,7 +1741,13 @@ app.addEventListener("click", (event) => {
   else if (action === "warning") {
     playCue("mark");
     const index = Number(id); const pos = state.markedWarnings.indexOf(index);
-    if (pos >= 0) state.markedWarnings.splice(pos, 1); else state.markedWarnings.push(index);
+    if (pos >= 0) {
+      state.markedWarnings.splice(pos, 1);
+      appendRoundLog("warning-cancel", "取消警訊標記", currentRound().warnings[index]);
+    } else {
+      state.markedWarnings.push(index);
+      appendRoundLog("warning", "值班經理標記", currentRound().warnings[index]);
+    }
     saveState(); renderGame();
     triggerFeedback(pos >= 0 ? "已取消警訊標記" : "警訊已加入清單", "mark");
   }
@@ -1580,6 +1781,6 @@ document.addEventListener("visibilitychange", () => {
   else audioEngine.context.resume().catch(() => {});
 });
 
-window.__DISTORTED_SIGNALS__ = { ROUNDS, TRAITS, TOOLS, ENDINGS, AUDIO_SEGMENTS, TEXT_SIZE_OPTIONS, initialState, calculateScores, resolveEnding, buildLogEntries, renderSceneMessages, shouldRevealReliefDevicePossibility, sceneArtwork, alarmVisualLevel, alarmLoadLabel, buildStatusFeedback, evaluateToolSelection, renderGame, renderResult, buildShareText, resultCardFileName };
+window.__DISTORTED_SIGNALS__ = { ROUNDS, TRAITS, TOOLS, ENDINGS, AUDIO_SEGMENTS, TEXT_SIZE_OPTIONS, initialState, calculateScores, resolveEnding, buildLogEntries, renderSceneMessages, renderSpeakerAvatar, speakerAvatarClass, shouldRevealReliefDevicePossibility, sceneArtwork, alarmVisualLevel, alarmLoadLabel, buildStatusFeedback, evaluateToolSelection, renderGame, renderResult, buildShareText, resultCardFileName };
 prepareAudioTracks();
 render();
